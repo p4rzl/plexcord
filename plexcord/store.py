@@ -38,8 +38,19 @@ class Store:
     def __init__(self, directory: str):
         path = Path(directory)
         path.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path / "plexcord.sqlite3")
-        os.chmod(path / "plexcord.sqlite3", 0o600)
+        db_path = path / "plexcord.sqlite3"
+        try:
+            self.db = sqlite3.connect(db_path)
+        except sqlite3.OperationalError as exc:
+            uid = os.getuid() if hasattr(os, "getuid") else "n/a"
+            gid = os.getgid() if hasattr(os, "getgid") else "n/a"
+            raise sqlite3.OperationalError(
+                f"{exc}: {db_path} (uid={uid}, gid={gid} — check write permissions on PLEXCORD_DATA)"
+            ) from exc
+        try:
+            os.chmod(db_path, 0o600)
+        except OSError:
+            pass
         self.db.execute("PRAGMA secure_delete=ON")
         self.db.execute("CREATE TABLE IF NOT EXISTS settings (guild INTEGER PRIMARY KEY, data TEXT NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS user_links (discord_id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
