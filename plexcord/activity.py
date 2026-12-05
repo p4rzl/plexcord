@@ -1598,6 +1598,7 @@ let lastPresenceKey = "";
 let lastPresenceTrackId = "";
 let lastPresencePaused = false;
 let lastPresenceStartSec = 0;
+let lastPresenceAssets = "";
 let lastPresenceSentAt = 0;
 let presenceTimer = null;
 
@@ -1612,6 +1613,7 @@ function updateDiscordActivityPresence(force = false) {
     lastPresenceKey = "idle";
     lastPresenceTrackId = "";
     lastPresencePaused = false;
+    lastPresenceAssets = "";
     rpcCall("SET_ACTIVITY", {activity: null}).catch(() => {});
     return;
   }
@@ -1619,11 +1621,15 @@ function updateDiscordActivityPresence(force = false) {
   const durSec = Math.floor((cur.duration || 0) / 1000);
   const elSec = Math.max(0, Math.min(durSec || Math.floor(state.elapsed || 0), Math.floor(state.elapsed || 0)));
   const computedStartSec = nowSec - elSec;
+  const largeImg = state.cover_asset || state.cover_url || "";
+  const smallImg = state.logo_asset || state.logo_url || "";
+  const assetsKey = largeImg + "|" + smallImg;
   const trackChanged = cur.id !== lastPresenceTrackId;
   const pauseChanged = Boolean(state.paused) !== lastPresencePaused;
+  const assetsChanged = assetsKey !== lastPresenceAssets;
   const seeked = !state.paused && Math.abs(computedStartSec - lastPresenceStartSec) >= 5;
 
-  if (!force && !trackChanged && !pauseChanged && !seeked) return;
+  if (!force && !trackChanged && !pauseChanged && !assetsChanged && !seeked) return;
 
   // Rispetta il rate-limit RPC di Discord evitando invii ravvicinati
   const elapsedSinceLast = nowMs - lastPresenceSentAt;
@@ -1637,6 +1643,7 @@ function updateDiscordActivityPresence(force = false) {
   lastPresenceTrackId = cur.id;
   lastPresencePaused = Boolean(state.paused);
   lastPresenceStartSec = computedStartSec;
+  lastPresenceAssets = assetsKey;
   lastPresenceSentAt = nowMs;
 
   const titleStr = padRpcStr(cur.title, "Plexcord");
@@ -1654,11 +1661,16 @@ function updateDiscordActivityPresence(force = false) {
       end: computedStartSec + durSec
     };
   }
-  if (state.cover_url) {
-    actObj.assets = {
-      large_image: state.cover_url,
-      large_text: padRpcStr(cur.album || state.server_name || "Plexcord", "Plexcord")
-    };
+  const assets = {
+    large_text: padRpcStr(cur.album || state.server_name || "Plexcord", "Plexcord")
+  };
+  if (largeImg) assets.large_image = largeImg;
+  if (smallImg) {
+    assets.small_image = smallImg;
+    assets.small_text = "Plexcord";
+  }
+  if (assets.large_image || assets.small_image) {
+    actObj.assets = assets;
   }
   rpcCall("SET_ACTIVITY", {activity: actObj}).catch(() => {
     const noAssets = {...actObj};
@@ -2970,9 +2982,21 @@ class ActivityServer:
                 if not (hasattr(r, "is_default") and r.is_default()) and not getattr(r, "managed", False)
             ]
         cover_url = ""
+        cover_asset = ""
+        logo_url = ""
+        logo_asset = ""
         base_url = getattr(self.bot, "activity_url", "") or ""
-        if player and player.current and presence and base_url.startswith("https://") and player.current.id.isdigit():
-            cover_url = f"{base_url}/api/cover/{guild.id}/{player.current.id}/{presence.cover_sig(guild.id, player.current.id)}.jpg"
+        if base_url.startswith("https://"):
+            logo_url = f"{base_url}/api/logo.jpg"
+            if presence:
+                logo_asset = presence.cover_assets.get(logo_url, "")
+                if not logo_asset:
+                    presence.warm_asset(logo_url)
+            if player and player.current and presence and player.current.id.isdigit():
+                cover_url = f"{base_url}/api/cover/{guild.id}/{player.current.id}/{presence.cover_sig(guild.id, player.current.id)}.jpg"
+                cover_asset = presence.cover_assets.get(cover_url, "")
+                if not cover_asset:
+                    presence.warm_asset(cover_url)
         return {
             "guild_id": str(guild.id),
             "channel_id": str(channel.id) if channel else "",
@@ -2983,6 +3007,9 @@ class ActivityServer:
             "has_discord_token": any(u.get("rpc") for u in voice_users),
             "public_url": bool(base_url),
             "cover_url": cover_url,
+            "cover_asset": cover_asset,
+            "logo_url": logo_url,
+            "logo_asset": logo_asset,
             "address_override": settings.address_override,
             "mode": settings.mode,
             "volume": settings.volume,
@@ -3577,6 +3604,7 @@ class ActivityServer:
         app = web.Application(client_max_size=65536)
         app.router.add_get("/", self.index)
         app.router.add_get("/api/logo", self.logo_handler)
+        app.router.add_get("/api/logo.jpg", self.logo_handler)
         app.router.add_get("/api/banner", self.banner_handler)
         app.router.add_get("/api/state", self.state_handler)
         app.router.add_get("/api/search", self.search_handler)

@@ -36,6 +36,7 @@ class RichPresence:
         self.owner: dict[int, int] = {}  # discord_id -> guild_id che ha impostato lo stato
         self.unsupported: set[int] = set()
         self.cover_assets: dict[str, str] = {}
+        self._asset_inflight: set[str] = set()
         self.locks: dict[int, asyncio.Lock] = {}
         self.task: asyncio.Task | None = None
 
@@ -148,25 +149,50 @@ class RichPresence:
         self.bot.store.delete_discord_oauth(discord_id)
         self.unsupported.discard(discord_id)
 
-    # ------------------------------------------------------------------ copertina
-    async def cover_image(self, guild_id: int, track_id: str) -> str:
-        base = getattr(self.bot, "activity_url", "") or ""
+    # ------------------------------------------------------------------ copertina & logo
+    async def external_asset(self, url: str) -> str:
         cid = self.client_id()
-        if not base.startswith("https://") or not cid or not track_id.isdigit():
+        if not url.startswith("https://") or not cid:
             return ""
-        url = f"{base}/api/cover/{guild_id}/{track_id}/{self.cover_sig(guild_id, track_id)}.jpg"
         if url in self.cover_assets:
             return self.cover_assets[url]
+        if url in self._asset_inflight:
+            return ""
+        self._asset_inflight.add(url)
         asset = ""
-        with contextlib.suppress(Exception):
+        try:
             route = discord.http.Route("POST", "/applications/{app_id}/external-assets", app_id=cid)
             data = await self.bot.http.request(route, json={"urls": [url]})
             if isinstance(data, list) and data and data[0].get("external_asset_path"):
                 asset = "mp:" + str(data[0]["external_asset_path"])
-        self.cover_assets[url] = asset
-        if len(self.cover_assets) > 300:
-            self.cover_assets.pop(next(iter(self.cover_assets)))
+        except Exception:
+            asset = ""
+        finally:
+            self._asset_inflight.discard(url)
+        if asset:
+            self.cover_assets[url] = asset
+            if len(self.cover_assets) > 300:
+                self.cover_assets.pop(next(iter(self.cover_assets)))
         return asset
+
+    def warm_asset(self, url: str):
+        if not url or url in self.cover_assets or url in self._asset_inflight:
+            return
+        with contextlib.suppress(RuntimeError):
+            asyncio.get_running_loop().create_task(self.external_asset(url))
+
+    async def cover_image(self, guild_id: int, track_id: str) -> str:
+        base = getattr(self.bot, "activity_url", "") or ""
+        if not base.startswith("https://") or not track_id.isdigit():
+            return ""
+        url = f"{base}/api/cover/{guild_id}/{track_id}/{self.cover_sig(guild_id, track_id)}.jpg"
+        return await self.external_asset(url)
+
+    async def logo_image(self) -> str:
+        base = getattr(self.bot, "activity_url", "") or ""
+        if not base.startswith("https://"):
+            return ""
+        return await self.external_asset(f"{base}/api/logo.jpg")
 
     # ------------------------------------------------------------------ activity
     async def build_activity(self, player, state: str, track) -> dict:
@@ -189,6 +215,10 @@ class RichPresence:
         image = await self.cover_image(player.guild.id, track.id)
         if image:
             assets["large_image"] = image
+        logo = await self.logo_image()
+        if logo:
+            assets["small_image"] = logo
+            assets["small_text"] = "Plexcord"
         activity["assets"] = assets
         return activity
 
