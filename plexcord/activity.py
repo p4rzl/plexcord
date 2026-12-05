@@ -1049,8 +1049,8 @@ const I18N = {
     acc_rpc_title: "Discord Rich Presence (Profile Status)",
     acc_rpc_not_auth: "Not authorized",
     acc_rpc_always_active: "🌐 Always active · {name}",
-    acc_rpc_active: "✅ Active · {name}",
-    acc_rpc_hint: "Show track, artist, and elapsed timer as <b>&quot;Listening to Plex&quot;</b> on your Discord profile. Authorized once per user: status updates automatically while in voice, <b>even with Activity closed</b>.",
+    acc_rpc_active: "✅ Active (Activity / PiP) · {name}",
+    acc_rpc_hint: "Show track, artist, album cover, and live timer as <b>&quot;Listening to Plexcord&quot;</b> on your Discord profile. Keep the Activity open or minimized (PiP) in the voice channel, and make sure <b>Share your detected activities</b> is enabled in Discord Privacy settings.",
     acc_secret_hint: "<br>1. In <b>Discord Developer Portal → OAuth2</b>, copy the <b>Client Secret</b>, paste it below, and add a Redirect URL (e.g. <code>https://127.0.0.1</code>).",
     acc_secret_label: "Discord Client Secret",
     acc_secret_ph: "Paste Client Secret from OAuth2...",
@@ -1194,8 +1194,8 @@ const I18N = {
     acc_rpc_title: "Discord Rich Presence (Stato Profilo)",
     acc_rpc_not_auth: "Non autorizzato",
     acc_rpc_always_active: "🌐 Sempre attivo · {name}",
-    acc_rpc_active: "✅ Attivo · {name}",
-    acc_rpc_hint: "Mostra brano, artista e timer come <b>&quot;Sta ascoltando Plex&quot;</b> sul tuo profilo Discord. Ogni ascoltatore autorizza una sola volta: finché è nel canale vocale del bot il suo stato si aggiorna in automatico, <b>anche con l'Activity chiusa</b>.",
+    acc_rpc_active: "✅ Attivo (Activity / PiP) · {name}",
+    acc_rpc_hint: "Mostra brano, artista, copertina e timer come <b>&quot;Sta ascoltando Plexcord&quot;</b> sul tuo profilo Discord. Lascia l'Activity aperta o ridotta a icona (PiP) nel canale vocale e assicurati che in Discord → <b>Privacy delle attività</b> sia attivo <b>Condividi le attività rilevate</b>.",
     acc_secret_hint: "<br>1. Nel <b>Discord Developer Portal → OAuth2</b> copia il <b>Client Secret</b>, incollalo qui sotto e aggiungi un Redirect URL (es. <code>https://127.0.0.1</code>).",
     acc_secret_label: "Discord Client Secret",
     acc_secret_ph: "Incolla Client Secret da OAuth2...",
@@ -1483,13 +1483,24 @@ async function authorizeDiscordRpc(interactive = false) {
       return;
     }
 
-    const authRes = await rpcCall("AUTHORIZE", {
-      client_id: clientId,
-      response_type: "code",
-      state: "",
-      prompt: "none",
-      scope: ["identify", "rpc.activities.write"]
-    });
+    let authRes;
+    try {
+      authRes = await rpcCall("AUTHORIZE", {
+        client_id: clientId,
+        response_type: "code",
+        state: "",
+        prompt: "none",
+        scope: ["identify", "rpc.activities.write", "activities.write"]
+      });
+    } catch {
+      authRes = await rpcCall("AUTHORIZE", {
+        client_id: clientId,
+        response_type: "code",
+        state: "",
+        prompt: "none",
+        scope: ["identify", "rpc.activities.write"]
+      });
+    }
     if (!authRes || !authRes.code) throw new Error("Codice OAuth2 non ricevuto");
     const res = await tokenApi({action: "exchange", code: authRes.code});
     if (!res.ok || !res.data.access_token) throw new Error(res.data.error || "Scambio token Discord fallito");
@@ -1634,7 +1645,8 @@ function updateDiscordActivityPresence(force = false) {
   const actObj = {
     type: 2,
     details: titleStr,
-    state: stateStr
+    state: stateStr,
+    instance: true
   };
   if (!state.paused && durSec > 0) {
     actObj.timestamps = {
@@ -1642,8 +1654,18 @@ function updateDiscordActivityPresence(force = false) {
       end: computedStartSec + durSec
     };
   }
+  if (state.cover_url) {
+    actObj.assets = {
+      large_image: state.cover_url,
+      large_text: padRpcStr(cur.album || state.server_name || "Plexcord", "Plexcord")
+    };
+  }
   rpcCall("SET_ACTIVITY", {activity: actObj}).catch(() => {
-    rpcCall("SET_ACTIVITY", {activity: {...actObj, type: 0}}).catch(() => {});
+    const noAssets = {...actObj};
+    delete noAssets.assets;
+    rpcCall("SET_ACTIVITY", {activity: noAssets}).catch(() => {
+      rpcCall("SET_ACTIVITY", {activity: {...noAssets, type: 0}}).catch(() => {});
+    });
   });
 }
 
@@ -2947,6 +2969,10 @@ class ActivityServer:
                 for r in sorted(guild.roles, key=lambda x: getattr(x, "position", 0), reverse=True)
                 if not (hasattr(r, "is_default") and r.is_default()) and not getattr(r, "managed", False)
             ]
+        cover_url = ""
+        base_url = getattr(self.bot, "activity_url", "") or ""
+        if player and player.current and presence and base_url.startswith("https://") and player.current.id.isdigit():
+            cover_url = f"{base_url}/api/cover/{guild.id}/{player.current.id}/{presence.cover_sig(guild.id, player.current.id)}.jpg"
         return {
             "guild_id": str(guild.id),
             "channel_id": str(channel.id) if channel else "",
@@ -2955,7 +2981,8 @@ class ActivityServer:
             "has_token": bool(settings.token),
             "has_discord_secret": bool(self._discord_secret()),
             "has_discord_token": any(u.get("rpc") for u in voice_users),
-            "public_url": bool(getattr(self.bot, "activity_url", "")),
+            "public_url": bool(base_url),
+            "cover_url": cover_url,
             "address_override": settings.address_override,
             "mode": settings.mode,
             "volume": settings.volume,
