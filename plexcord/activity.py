@@ -595,11 +595,22 @@ body.is-reduced .progress-box .times{display:none !important}
   .search-bar select,.search-bar button{width:100%;height:38px}
   #pl-header-bar{flex-direction:column;gap:6px}
   #pl-header-bar button{width:100%;height:38px}
-  #pl-detail-bar{flex-direction:column;align-items:stretch;gap:8px}
-  #pl-detail-bar > div:last-child{display:flex;gap:6px;width:100%}
-  #pl-detail-bar > div:last-child button{flex:1}
+  #pl-detail-bar,#al-detail-bar{flex-direction:column;align-items:stretch;gap:8px}
+  #pl-detail-bar > div:last-child,#al-detail-bar > div:last-child{display:flex;gap:6px;width:100%}
+  #pl-detail-bar > div:last-child button,#al-detail-bar > div:last-child button{flex:1}
   .lib-item span{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
   .lib-item button{padding:5px 9px;font-size:11px}
+}
+.section-hdr{
+  font-size:11px;font-weight:750;text-transform:uppercase;letter-spacing:1px;
+  color:var(--text-dim);padding:10px 8px 4px;display:flex;align-items:center;justify-content:space-between;
+  flex-shrink:0;
+}
+.section-hdr:first-child{padding-top:2px}
+.badge-album{
+  display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:700;
+  padding:1px 7px;border-radius:99px;vertical-align:middle;margin-left:6px;
+  background:var(--accent-soft);border:1px solid rgba(229,160,13,.3);color:var(--accent-hi);
 }
 
 @media (max-width: 440px) {
@@ -721,13 +732,24 @@ body.is-reduced .progress-box .times{display:none !important}
     </nav>
 
     <div id="view-s" style="display:flex;flex-direction:column;gap:10px;flex:1;min-height:0">
-      <div class="search-bar">
+      <div class="search-bar" id="s-search-bar">
         <div class="search-input-wrap">
           <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
           <input type="search" id="q-in" placeholder="Search track, artist or album on Plex..." data-i18n-ph="search_ph">
         </div>
         <select id="lib-sel"><option value="" data-i18n="search_all_libs">All libraries</option></select>
         <button type="button" class="primary" id="btn-search" data-i18n="btn_search">Search</button>
+      </div>
+      <div class="search-bar" id="al-detail-bar" style="display:none;align-items:center;justify-content:space-between">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0">
+          <button type="button" id="btn-al-back" data-i18n="btn_back">← Back</button>
+          <span class="item-title" id="al-detail-title" style="font-size:13.5px">Album</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-shrink:0">
+          <button type="button" class="ok" id="btn-al-play-all" data-i18n="pl_btn_play_all">▶ Now</button>
+          <button type="button" id="btn-al-shuffle-all" data-i18n="pl_btn_shuffle_all">🔀 Shuffle</button>
+          <button type="button" class="primary" id="btn-al-queue-all" data-i18n="pl_btn_queue_all">+ Queue</button>
+        </div>
       </div>
       <div id="s-list" class="list">
         <div class="empty-state">
@@ -995,8 +1017,12 @@ const I18N = {
     search_empty_title: "Explore your Plex library",
     search_empty_sub: "Type a track title or artist name to search with cover preview.",
     search_no_results_title: "No results",
-    search_no_results_sub: "No tracks found for this search.",
+    search_no_results_sub: "No tracks or albums found for this search.",
     search_network_err: "⚠️ Network error while searching.",
+    search_section_albums: "💿 Albums",
+    search_section_tracks: "🎵 Tracks",
+    album_badge: "Album",
+    album_empty: "This album has no playable tracks.",
     btn_now: "Now",
     btn_queue: "Queue",
     pl_sel_user_ph: "Select linked Plex account...",
@@ -1136,8 +1162,12 @@ const I18N = {
     search_empty_title: "Esplora la tua libreria Plex",
     search_empty_sub: "Digita il titolo di una canzone o il nome di un artista per cercare con anteprima copertina.",
     search_no_results_title: "Nessun risultato",
-    search_no_results_sub: "Nessun brano trovato per questa ricerca.",
+    search_no_results_sub: "Nessun brano o album trovato per questa ricerca.",
     search_network_err: "⚠️ Errore di rete durante la ricerca.",
+    search_section_albums: "💿 Album",
+    search_section_tracks: "🎵 Brani",
+    album_badge: "Album",
+    album_empty: "Questo album non contiene brani riproducibili.",
     btn_now: "Ora",
     btn_queue: "Coda",
     pl_sel_user_ph: "Seleziona account Plex collegato...",
@@ -1770,6 +1800,9 @@ let lastVoiceUsersKey = null;
 let lastRolesKey = null;
 let volDragging = false;
 let searchResults = [];
+let searchAlbums = [];
+let albumTracks = [];
+let activeAlbum = null;
 let userPlaylists = [];
 let playlistTracks = [];
 let activePlaylist = null;
@@ -2337,31 +2370,46 @@ document.getElementById("q-in").addEventListener("keydown", (e) => {
 document.getElementById("lib-sel").addEventListener("change", doSearch);
 document.getElementById("btn-search").addEventListener("click", doSearch);
 
-async function doSearch() {
-  const q = document.getElementById("q-in").value.trim();
-  const lib = document.getElementById("lib-sel").value;
+function renderSearchResults() {
+  activeAlbum = null;
+  document.getElementById("s-search-bar").style.display = "flex";
+  document.getElementById("al-detail-bar").style.display = "none";
   const list = document.getElementById("s-list");
-  if (!q) {
-    list.innerHTML = `
-      <div class="empty-state">
-        <div class="empty-icon"><svg viewBox="0 0 24 24"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6Z"/></svg></div>
-        <div class="empty-title">Esplora la tua libreria Plex</div>
-        <div class="empty-sub">Digita il titolo di una canzone o il nome di un artista per cercare con anteprima copertina.</div>
-      </div>`;
+  if (!searchAlbums.length && !searchResults.length) {
+    list.innerHTML = `<div class="empty-state"><div class="empty-title">${t("search_no_results_title")}</div><div class="empty-sub">${t("search_no_results_sub")}</div></div>`;
     return;
   }
-  list.innerHTML = skeletonRows(7);
-  try {
-    const u = new URLSearchParams({guild_id: guildId, channel_id: channelId, token, query: q, library: lib});
-    const base = location.pathname.endsWith("/") ? location.pathname : location.pathname + "/";
-    const r = await fetch(base + "api/search?" + u.toString());
-    const data = await r.json();
-    if (!r.ok) {
-      list.innerHTML = `<div class="empty-state"><div class="empty-sub">⚠️ ${esc(data.error)}</div></div>`;
-      return;
-    }
-    searchResults = data.tracks || [];
-    list.innerHTML = searchResults.length ? searchResults.map((trk, i) => `
+  let html = "";
+  if (searchAlbums.length) {
+    html += `<div class="section-hdr"><span>${t("search_section_albums")} (${searchAlbums.length})</span></div>`;
+    html += searchAlbums.map((alb, i) => {
+      const metaParts = [];
+      if (alb.year) metaParts.push(String(alb.year));
+      if (alb.track_count) metaParts.push(t("pl_tracks_label", {count: alb.track_count}));
+      if (alb.library) metaParts.push(alb.library);
+      return `
+      <div class="item" style="--i:${i}">
+        <div class="item-thumb" data-art="${esc(artUrlFor('al_' + alb.id))}" data-play="1" data-aact="play" data-idx="${i}" title="${t("btn_now")}">
+          <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 14.5a4.5 4.5 0 1 1 4.5-4.5 4.5 4.5 0 0 1-4.5 4.5zm0-5.5a1 1 0 1 0 1 1 1 1 0 0 0-1-1z"/></svg>
+        </div>
+        <div class="item-info" style="cursor:pointer" data-aact="open" data-idx="${i}">
+          <div class="item-title">${esc(alb.title)}<span class="badge-album">💿 ${t("album_badge")}</span></div>
+          <div class="item-artist">${esc(alb.artist)}</div>
+          <div class="item-meta">
+            <span>${esc(metaParts.join(" · "))}</span>
+          </div>
+        </div>
+        <div class="item-actions">
+          <button type="button" class="ok" data-aact="play" data-idx="${i}" title="${t("btn_now")}">▶ <span class="lbl-hide-xs">${t("btn_now")}</span></button>
+          <button type="button" class="primary" data-aact="queue" data-idx="${i}" title="${t("btn_queue")}">+ <span class="lbl-hide-xs">${t("btn_queue")}</span></button>
+          <button type="button" data-aact="open" data-idx="${i}" title="${t("pl_tap_to_open")}">📂</button>
+        </div>
+      </div>`;
+    }).join("");
+  }
+  if (searchResults.length) {
+    html += `<div class="section-hdr"><span>${t("search_section_tracks")} (${searchResults.length})</span></div>`;
+    html += searchResults.map((trk, i) => `
       <div class="item${state.current && state.current.id === trk.id ? ' is-current' : ''}" style="--i:${i}">
         <div class="item-thumb" data-art="${esc(artUrlFor(trk.id))}" data-play="1" data-sact="now" data-idx="${i}" title="${t("btn_now")}">
           <svg viewBox="0 0 24 24"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6Z"/></svg>
@@ -2378,14 +2426,119 @@ async function doSearch() {
           <button type="button" class="ok" data-sact="now" data-idx="${i}" title="${t("btn_now")}">▶ <span class="lbl-hide-xs">${t("btn_now")}</span></button>
           <button type="button" class="primary" data-sact="queue" data-idx="${i}" title="${t("btn_queue")}">+ <span class="lbl-hide-xs">${t("btn_queue")}</span></button>
         </div>
-      </div>`).join("") : `<div class="empty-state"><div class="empty-title">${t("search_no_results_title")}</div><div class="empty-sub">${t("search_no_results_sub")}</div></div>`;
+      </div>`).join("");
+  }
+  list.innerHTML = html;
+  hydrateThumbs(list);
+}
+
+async function openAlbum(alb) {
+  if (!alb) return;
+  activeAlbum = alb;
+  document.getElementById("s-search-bar").style.display = "none";
+  document.getElementById("al-detail-bar").style.display = "flex";
+  document.getElementById("al-detail-title").textContent = alb.title + (alb.artist ? " · " + alb.artist : "");
+  const list = document.getElementById("s-list");
+  list.innerHTML = skeletonRows(8);
+  try {
+    const u = new URLSearchParams({guild_id: guildId, channel_id: channelId, token, album_id: alb.id});
+    const base = location.pathname.endsWith("/") ? location.pathname : location.pathname + "/";
+    const r = await fetch(base + "api/album_tracks?" + u.toString());
+    const data = await r.json();
+    if (!r.ok) {
+      list.innerHTML = `<div class="empty-state"><div class="empty-sub">⚠️ ${esc(data.error || "Errore")}</div></div>`;
+      return;
+    }
+    albumTracks = data.tracks || [];
+    list.innerHTML = albumTracks.length ? albumTracks.map((trk, i) => `
+      <div class="item${state.current && state.current.id === trk.id ? ' is-current' : ''}" style="--i:${i}">
+        <div class="item-thumb" data-art="${esc(artUrlFor(trk.id))}" data-play="1" data-atact="now" data-idx="${i}" title="${t("btn_now")}">
+          <svg viewBox="0 0 24 24"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6Z"/></svg>
+        </div>
+        <div class="item-info">
+          <div class="item-title">${i + 1}. ${esc(trk.title)}</div>
+          <div class="item-artist">${esc(trk.artist)}</div>
+          <div class="item-meta">
+            <span class="pill-dur">${fmt((trk.duration || 0) / 1000)}</span>
+            <span>${esc(trk.album || trk.library)}</span>
+          </div>
+        </div>
+        <div class="item-actions">
+          <button type="button" class="ok" data-atact="now" data-idx="${i}" title="${t("btn_now")}">▶ <span class="lbl-hide-xs">${t("btn_now")}</span></button>
+          <button type="button" class="primary" data-atact="queue" data-idx="${i}" title="${t("btn_queue")}">+ <span class="lbl-hide-xs">${t("btn_queue")}</span></button>
+        </div>
+      </div>`).join("") : `<div class="empty-state"><div class="empty-sub">${t("album_empty")}</div></div>`;
     hydrateThumbs(list);
   } catch {
     list.innerHTML = `<div class="empty-state"><div class="empty-sub">${t("search_network_err")}</div></div>`;
   }
 }
 
+document.getElementById("btn-al-back").addEventListener("click", renderSearchResults);
+document.getElementById("btn-al-play-all").addEventListener("click", () => {
+  if (activeAlbum) act("play_album", {album_id: activeAlbum.id, play_now: true, shuffle: false});
+});
+document.getElementById("btn-al-shuffle-all").addEventListener("click", () => {
+  if (activeAlbum) act("play_album", {album_id: activeAlbum.id, play_now: true, shuffle: true});
+});
+document.getElementById("btn-al-queue-all").addEventListener("click", () => {
+  if (activeAlbum) act("play_album", {album_id: activeAlbum.id, play_now: false, shuffle: false});
+});
+
+async function doSearch() {
+  activeAlbum = null;
+  document.getElementById("s-search-bar").style.display = "flex";
+  document.getElementById("al-detail-bar").style.display = "none";
+  const q = document.getElementById("q-in").value.trim();
+  const lib = document.getElementById("lib-sel").value;
+  const list = document.getElementById("s-list");
+  if (!q) {
+    searchResults = [];
+    searchAlbums = [];
+    list.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-icon"><svg viewBox="0 0 24 24"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6Z"/></svg></div>
+        <div class="empty-title">${t("search_empty_title")}</div>
+        <div class="empty-sub">${t("search_empty_sub")}</div>
+      </div>`;
+    return;
+  }
+  list.innerHTML = skeletonRows(7);
+  try {
+    const u = new URLSearchParams({guild_id: guildId, channel_id: channelId, token, query: q, library: lib});
+    const base = location.pathname.endsWith("/") ? location.pathname : location.pathname + "/";
+    const r = await fetch(base + "api/search?" + u.toString());
+    const data = await r.json();
+    if (!r.ok) {
+      list.innerHTML = `<div class="empty-state"><div class="empty-sub">⚠️ ${esc(data.error)}</div></div>`;
+      return;
+    }
+    searchResults = data.tracks || [];
+    searchAlbums = data.albums || [];
+    renderSearchResults();
+  } catch {
+    list.innerHTML = `<div class="empty-state"><div class="empty-sub">${t("search_network_err")}</div></div>`;
+  }
+}
+
 document.getElementById("s-list").addEventListener("click", (e) => {
+  const aEl = e.target.closest("[data-aact]");
+  if (aEl) {
+    const alb = searchAlbums[Number(aEl.dataset.idx)];
+    if (!alb) return;
+    const aact = aEl.dataset.aact;
+    if (aact === "open") openAlbum(alb);
+    else if (aact === "play") act("play_album", {album_id: alb.id, play_now: true, shuffle: false});
+    else if (aact === "queue") act("play_album", {album_id: alb.id, play_now: false, shuffle: false});
+    return;
+  }
+  const atBtn = e.target.closest("[data-atact]");
+  if (atBtn) {
+    const track = albumTracks[Number(atBtn.dataset.idx)];
+    if (!track) return;
+    act("play", {track, play_now: atBtn.dataset.atact === "now"});
+    return;
+  }
   const btn = e.target.closest("[data-sact]");
   if (!btn) return;
   const track = searchResults[Number(btn.dataset.idx)];
@@ -2959,10 +3112,33 @@ class ActivityServer:
             if not query or len(query) > 200:
                 raise PlexError("Inserisci un titolo o autore da 1 a 200 caratteri.")
             settings = self.bot.store.get(guild.id)
-            tracks = await self.bot.plex.search(settings, query, library)
-            return web.json_response({"tracks": [asdict(t) for t in tracks[:50]]})
+            tracks_res, albums_res = await asyncio.gather(
+                self.bot.plex.search(settings, query, library),
+                self.bot.plex.search_albums(settings, query, library),
+                return_exceptions=True,
+            )
+            if isinstance(tracks_res, PlexError) and isinstance(albums_res, PlexError):
+                raise tracks_res
+            tracks = [] if isinstance(tracks_res, Exception) else tracks_res
+            albums = [] if isinstance(albums_res, Exception) else albums_res
+            return web.json_response({
+                "tracks": [asdict(t) for t in tracks[:50]],
+                "albums": [asdict(a) for a in albums[:20]],
+            })
         except PlexError as error:
             return web.json_response({"error": str(error)}, status=400)
+
+    async def album_tracks_handler(self, request: web.Request):
+        try:
+            guild, _ = self.resolve_context(request)
+            album_id = request.query.get("album_id", "").strip()
+            settings = self.bot.store.get(guild.id)
+            tracks = await self.bot.plex.album_tracks(settings, album_id)
+            return web.json_response({"tracks": [asdict(t) for t in tracks]})
+        except PlexError as error:
+            return web.json_response({"error": str(error)}, status=400)
+        except Exception:
+            return web.json_response({"error": "Impossibile caricare i brani dell'album."}, status=400)
 
     async def control_handler(self, request: web.Request):
         try:
@@ -3026,6 +3202,20 @@ class ActivityServer:
                     )
                     mode_lbl = "🔀 In riproduzione (shuffle)" if (play_now and shuffle) else ("▶️ In riproduzione" if play_now else "➕ Aggiunti in coda")
                     message = f"{mode_lbl}: {added} brani dalla playlist!"
+                elif action == "play_album":
+                    album_id = str(data.get("album_id") or "").strip()
+                    play_now = bool(data.get("play_now"))
+                    shuffle = bool(data.get("shuffle"))
+                    settings = self.bot.store.get(guild.id)
+                    tracks = await self.bot.plex.album_tracks(settings, album_id)
+                    if not tracks:
+                        raise PlexError("Questo album non contiene brani riproducibili.")
+                    added = await player.add_many(
+                        channel, tracks, player.text_channel,
+                        play_now=play_now, shuffle_tracks=shuffle,
+                    )
+                    mode_lbl = "💿 🔀 In riproduzione album (shuffle)" if (play_now and shuffle) else ("💿 ▶️ In riproduzione album" if play_now else "💿 ➕ Album in coda")
+                    message = f"{mode_lbl}: {added} brani!"
                 elif action == "volume":
                     vol = max(0, min(150, int(data.get("volume", 100))))
                     settings = self.bot.store.get(guild.id)
@@ -3290,7 +3480,8 @@ class ActivityServer:
             guild, _ = self.resolve_context(request)
             track_id = request.match_info.get("track_id", "")
             is_playlist = track_id.startswith("pl_") and track_id[3:].isdigit()
-            if not track_id.isdigit() and not is_playlist:
+            is_album = track_id.startswith("al_") and track_id[3:].isdigit()
+            if not track_id.isdigit() and not is_playlist and not is_album:
                 return web.Response(status=404)
             key = (guild.id, track_id)
             if key not in self.art_cache:
@@ -3362,6 +3553,7 @@ class ActivityServer:
         app.router.add_get("/api/banner", self.banner_handler)
         app.router.add_get("/api/state", self.state_handler)
         app.router.add_get("/api/search", self.search_handler)
+        app.router.add_get("/api/album_tracks", self.album_tracks_handler)
         app.router.add_get("/api/playlists", self.playlists_handler)
         app.router.add_get("/api/playlist_tracks", self.playlist_tracks_handler)
         app.router.add_post("/api/control", self.control_handler)

@@ -14,7 +14,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             bot = Plexcord(directory)
             commands = {command.name: command for command in bot.tree.get_commands()}
-            self.assertEqual(set(commands), {"plex", "settings", "play", "playlist", "queue", "now", "pause", "resume", "skip", "stop", "leave", "shuffle", "activity", "mode", "link", "unlink", "help"})
+            self.assertEqual(set(commands), {"plex", "settings", "play", "album", "playlist", "queue", "now", "pause", "resume", "skip", "stop", "leave", "shuffle", "activity", "mode", "link", "unlink", "help"})
             self.assertFalse(bot.intents.message_content)
             self.assertFalse(bot.intents.members)
             self.assertTrue(bot.intents.voice_states)

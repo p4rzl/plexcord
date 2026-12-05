@@ -8,7 +8,7 @@ from discord import app_commands
 
 from .activity import ActivityServer
 from .player import Player
-from .plex import Playlist, Plex, PlexError, Track, valid_url
+from .plex import Album, Playlist, Plex, PlexError, Track, valid_url
 from .presence import RichPresence
 from .store import Settings, Store, UserLink
 
@@ -156,6 +156,22 @@ MESSAGES: dict[str, dict[str, str]] = {
     "cfg_changed_playlist": {
         "en": "Configuration changed. Please repeat /playlist.",
         "it": "Configurazione cambiata. Ripeti /playlist.",
+    },
+    "cfg_changed_album": {
+        "en": "Configuration changed. Please repeat /album.",
+        "it": "Configurazione cambiata. Ripeti /album.",
+    },
+    "album_none": {
+        "en": "No albums found for this search.",
+        "it": "Nessun album trovato per questa ricerca.",
+    },
+    "album_empty": {
+        "en": "This album has no playable tracks.",
+        "it": "Questo album non contiene brani riproducibili.",
+    },
+    "album_added": {
+        "en": "💿 Queued **{count}** tracks from album **{title}** in order.",
+        "it": "💿 Aggiunti in coda **{count}** brani dall'album **{title}** in sequenza.",
     },
     "playlist_added": {
         "en": "🎶 Added **{count} tracks** from playlist **{title}**!",
@@ -635,6 +651,59 @@ class PlaylistView(VoiceView):
             )
 
 
+class AlbumView(VoiceView):
+    def __init__(self, bot, albums: list[Album], revision: int, shuffle: bool = False, lang: str = "en"):
+        super().__init__(bot, timeout=180)
+        self.albums = albums[:25]
+        self.revision = revision
+        self.shuffle = shuffle
+        self.lang = lang
+        ph = "Scegli un album Plex da riprodurre in sequenza..." if lang == "it" else "Choose a Plex album to play in order..."
+        unit = "brani" if lang == "it" else "tracks"
+        self.select = discord.ui.Select(
+            placeholder=ph,
+            options=[
+                discord.SelectOption(
+                    label=a.label[:100],
+                    value=a.id,
+                    description=" · ".join(
+                        p for p in (
+                            str(a.year) if a.year else "",
+                            f"{a.track_count} {unit}" if a.track_count else "",
+                            a.library,
+                        ) if p
+                    )[:100] or a.library[:100],
+                )
+                for a in self.albums
+            ],
+        )
+        self.select.callback = self.selected
+        self.add_item(self.select)
+
+    async def selected(self, interaction: discord.Interaction):
+        await interaction.response.defer()
+        async with self.bot.config_lock(interaction.guild_id):
+            settings = self.bot.store.get(interaction.guild_id)
+            if settings.revision != self.revision:
+                raise PlexError(self.bot.t(interaction.guild_id, "cfg_changed_album"))
+            channel = self.bot.require_voice(interaction)
+            aid = self.select.values[0]
+            alb = next((a for a in self.albums if a.id == aid), None)
+            tracks = await self.bot.plex.album_tracks(settings, aid)
+            if not tracks:
+                raise PlexError(self.bot.t(interaction.guild_id, "album_empty"))
+            added = await self.bot.player(interaction.guild).add_many(
+                channel, tracks, interaction.channel, shuffle_tracks=self.shuffle
+            )
+            self.stop()
+            title = alb.label if alb else aid
+            msg = self.bot.t(interaction.guild_id, "album_added", count=added, title=text(title))
+            await interaction.edit_original_response(
+                content=msg,
+                view=self.bot.player_view(interaction),
+            )
+
+
 class Plexcord(discord.Client):
     def __init__(self, directory):
         intents = discord.Intents.none()
@@ -647,6 +716,7 @@ class Plexcord(discord.Client):
         self.locks: dict[int, asyncio.Lock] = {}
         self.logins: dict[int, LoginView] = {}
         self.track_cache: dict[tuple[int, str], Track] = {}
+        self.album_cache: dict[tuple[int, str], Album] = {}
         port = int(os.environ.get("PLEXCORD_ACTIVITY_PORT", "8080") or "0")
         self.activity_server = ActivityServer(self, port=port)
         self.activity_url = os.environ.get("PLEXCORD_ACTIVITY_URL", "").strip().rstrip("/")
@@ -1111,6 +1181,72 @@ class Plexcord(discord.Client):
                     if not needle or needle in lib.title.casefold() or needle in lib.id.casefold()
                 ][:25]
             return []
+
+        @self.tree.command(name="album", description="Search for a Plex album and queue all tracks in exact order")
+        @app_commands.guild_only()
+        @app_commands.describe(query="Album title or artist name", library="Optional: music library", shuffle="Shuffle album tracks (default: False)")
+        @app_commands.checks.cooldown(1, 3, key=lambda i: (i.guild_id, i.user.id))
+        async def album(interaction: discord.Interaction, query: str, library: str | None = None, shuffle: bool = False):
+            channel = self.require_voice(interaction)
+            query = query.strip()
+            if not query or len(query) > 200:
+                raise PlexError(self.t(interaction.guild_id, "play_query_len"))
+            await interaction.response.defer(ephemeral=False)
+            settings = self.store.get(interaction.guild_id)
+            cached = self.album_cache.get((interaction.guild_id, query))
+            if cached:
+                albums = [cached]
+            else:
+                albums = await self.plex.search_albums(settings, query, library)
+            if not albums:
+                await reply(interaction, self.t(interaction.guild_id, "album_none"), ephemeral=False)
+            elif len(albums) == 1:
+                alb = albums[0]
+                async with self.config_lock(interaction.guild_id):
+                    if self.store.get(interaction.guild_id).revision != settings.revision:
+                        raise PlexError(self.t(interaction.guild_id, "cfg_changed_album"))
+                    tracks = await self.plex.album_tracks(settings, alb.id)
+                    if not tracks:
+                        raise PlexError(self.t(interaction.guild_id, "album_empty"))
+                    added = await self.player(interaction.guild).add_many(
+                        channel, tracks, interaction.channel, shuffle_tracks=shuffle
+                    )
+                msg = self.t(interaction.guild_id, "album_added", count=added, title=text(alb.label))
+                await reply(interaction, msg, view=self.player_view(interaction), ephemeral=False)
+            else:
+                lang = self.get_lang(interaction.guild_id)
+                view = AlbumView(self, albums, settings.revision, shuffle=shuffle, lang=lang)
+                heading = (
+                    f"💿 **{len(albums)} album trovati:** scegli quale riprodurre in sequenza."
+                    if lang == "it" else
+                    f"💿 **{len(albums)} albums found:** choose one to play in order."
+                )
+                await reply(interaction, heading, view=view, ephemeral=False)
+
+        @album.autocomplete("query")
+        async def album_query_autocomplete(interaction: discord.Interaction, current: str):
+            query = current.strip()
+            if len(query) < 2:
+                return []
+            with contextlib.suppress(Exception):
+                settings = self.store.get(interaction.guild_id)
+                lib = getattr(interaction.namespace, "library", None)
+                albums = await self.plex.search_albums(settings, query, lib)
+                unit = "brani" if settings.language == "it" else "tracks"
+                choices = []
+                for a in albums[:25]:
+                    key = f"album:{a.id}"
+                    self.album_cache[(interaction.guild_id, key)] = a
+                    if len(self.album_cache) > 500:
+                        self.album_cache.pop(next(iter(self.album_cache)))
+                    suffix = f" ({a.track_count} {unit})" if a.track_count else ""
+                    choices.append(app_commands.Choice(name=f"💿 {a.label}{suffix}"[:100], value=key))
+                return choices
+            return []
+
+        @album.autocomplete("library")
+        async def album_library_autocomplete(interaction: discord.Interaction, current: str):
+            return await play_library_autocomplete(interaction, current)
 
         @self.tree.command(name="queue", description="Show current track, playback queue, and controls")
         @app_commands.guild_only()

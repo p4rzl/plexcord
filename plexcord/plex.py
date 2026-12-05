@@ -73,6 +73,21 @@ class Playlist:
 
 
 @dataclass(frozen=True)
+class Album:
+    id: str
+    title: str
+    artist: str
+    year: int
+    track_count: int
+    library: str
+    duration: int = 0
+
+    @property
+    def label(self):
+        return f"{self.artist} — {self.title}" if self.artist else self.title
+
+
+@dataclass(frozen=True)
 class Track:
     id: str
     title: str
@@ -581,6 +596,182 @@ class Plex:
             )
         return tracks[:SEARCH_LIMIT]
 
+    async def search_albums(self, settings: Settings, query: str, library: str | None = None) -> list[Album]:
+        libraries = await self.libraries(settings)
+        enabled = [lib for lib in libraries if settings.libraries is None or lib.id in settings.libraries]
+        if library:
+            enabled = [lib for lib in enabled if lib.id == library]
+        if not enabled:
+            raise PlexError("Nessuna libreria musicale abilitata per questa ricerca. Usa /plex libraries.")
+
+        needle = normalized(query)
+        words = needle.split()
+        if not words:
+            raise PlexError("Inserisci almeno una lettera o un numero nel titolo.")
+
+        required = len(words) if len(words) <= 3 else len(words) - max(1, len(words) // 4)
+
+        def matches(album: Album) -> bool:
+            title = normalized(album.title)
+            artist = normalized(album.artist)
+            if not title and not artist:
+                return False
+            if (title and (needle in title or SequenceMatcher(None, needle, title).ratio() >= 0.75)) or (
+                artist and (needle in artist or SequenceMatcher(None, needle, artist).ratio() >= 0.75)
+            ):
+                return True
+            title_words = title.split()
+            matched_title = sum(1 for word in words if word_matches(word, title, title_words))
+            if matched_title >= required:
+                return True
+            artist_words = artist.split()
+            matched_artist = sum(1 for word in words if word_matches(word, artist, artist_words))
+            if matched_artist >= required:
+                return True
+            if matched_title == 0 and matched_artist == 0:
+                return False
+            full = normalized(f"{album.title} {album.artist}")
+            full_words = full.split()
+            matched_full = sum(1 for word in words if word_matches(word, full, full_words))
+            return matched_full >= required
+
+        def score(album: Album):
+            title = normalized(album.title)
+            if title == needle:
+                return (0, 0, 0)
+            if needle in title:
+                return (1, 0, 0)
+            if all(word in title for word in words):
+                return (2, 0, 0)
+            title_words = title.split()
+            matched_title = sum(1 for word in words if word_matches(word, title, title_words))
+            if matched_title == len(words):
+                return (3, int(len(title_words) != len(words)), 0)
+            artist = normalized(album.artist)
+            if artist == needle:
+                return (4, 0, 0)
+            if artist and (needle in artist or all(word in artist for word in words)):
+                return (5, 0, 0)
+            artist_words = artist.split()
+            matched_artist = sum(1 for word in words if word_matches(word, artist, artist_words))
+            if matched_artist == len(words):
+                return (6, int(len(artist_words) != len(words)), 0)
+            full = normalized(f"{album.title} {album.artist}")
+            full_words = full.split()
+            matched_full = sum(1 for word in words if word_matches(word, full, full_words))
+            return (7, -matched_full, -(matched_title + matched_artist))
+
+        async def candidates(lib, term, field="title"):
+            found: dict[str, Album] = {}
+            root = await self.request(
+                f"{settings.server_url}/library/sections/{lib.id}/all", settings.server_token,
+                params={"type": "9", field: term, "X-Plex-Container-Start": "0",
+                        "X-Plex-Container-Size": str(SEARCH_PAGE_SIZE)},
+            )
+            for d in root.findall("Directory"):
+                key = d.get("ratingKey", "")
+                if not key.isdigit() or key in found:
+                    continue
+                thumb = (
+                    d.get("thumb") or d.get("parentThumb") or d.get("grandparentThumb")
+                    or d.get("art") or d.get("parentArt") or ""
+                )
+                if thumb:
+                    al_key = f"al_{key}"
+                    self.thumbs[al_key] = thumb
+                    if len(self.thumbs) > 5000:
+                        old_k = next(iter(self.thumbs))
+                        self.thumbs.pop(old_k, None)
+                        self.thumb_tokens.pop(old_k, None)
+                found[key] = Album(
+                    id=key,
+                    title=d.get("title") or "Album senza titolo",
+                    artist=d.get("parentTitle") or d.get("grandparentTitle") or "Artista sconosciuto",
+                    year=number(d.get("year")),
+                    track_count=number(d.get("leafCount")),
+                    library=lib.title,
+                    duration=number(d.get("duration")),
+                )
+            return list(found.values())
+
+        async def section(lib):
+            by_title, by_artist = await asyncio.gather(
+                candidates(lib, query, "title"),
+                candidates(lib, query, "artist.title"),
+            )
+            found: dict[str, Album] = {}
+            for alb in (*by_title, *by_artist):
+                found.setdefault(alb.id, alb)
+            if not found:
+                ordered_words = [w for w in sorted(set(words), key=lambda word: (-len(word), word)) if len(w) >= 2]
+                for term in dict.fromkeys(ordered_words[:3]):
+                    if term.casefold() == query.casefold():
+                        continue
+                    t_res, a_res = await asyncio.gather(
+                        candidates(lib, term, "title"),
+                        candidates(lib, term, "artist.title"),
+                    )
+                    for alb in (*t_res, *a_res):
+                        if matches(alb):
+                            found.setdefault(alb.id, alb)
+                    if found:
+                        break
+            return sorted(found.values(), key=score)[:SEARCH_PAGE_SIZE]
+
+        results = await asyncio.gather(*(section(lib) for lib in enabled))
+        albums = {alb.id: alb for index in range(SEARCH_PAGE_SIZE) for group in results
+                  if len(group) > index for alb in (group[index],)}
+        return sorted(albums.values(), key=score)[:SEARCH_PAGE_SIZE]
+
+    async def album_tracks(self, settings: Settings, album_id: str) -> list[Track]:
+        self.ready(settings)
+        aid = str(album_id).strip()
+        if not aid.isdigit():
+            raise PlexError("ID album non valido.")
+        params = {"X-Plex-Container-Start": "0", "X-Plex-Container-Size": str(SEARCH_LIMIT)}
+        root = await self.request(f"{settings.server_url}/library/metadata/{aid}/children", settings.server_token, params=params)
+        raw_tracks = root.findall("Track")
+        # Ordina esplicitamente per disco (parentIndex) e numero traccia (index)
+        # per rispettare la sequenza esatta pensata per l'album.
+        indexed = sorted(
+            enumerate(raw_tracks),
+            key=lambda pair: (
+                number(pair[1].get("parentIndex"), 1),
+                number(pair[1].get("index"), 999999),
+                pair[0],
+            ),
+        )
+        tracks: list[Track] = []
+        lib_title = root.get("librarySectionTitle") or "Musica"
+        album_title = root.get("parentTitle") or root.get("title2") or ""
+        for _, t in indexed:
+            key = t.get("ratingKey", "")
+            if not key.isdigit():
+                continue
+            thumb = (
+                t.get("thumb") or t.get("parentThumb") or t.get("grandparentThumb")
+                or t.get("art") or t.get("parentArt") or t.get("grandparentArt") or ""
+            )
+            if thumb:
+                self.thumbs[key] = thumb
+                if f"al_{aid}" not in self.thumbs:
+                    self.thumbs[f"al_{aid}"] = thumb
+                if len(self.thumbs) > 5000:
+                    old_k = next(iter(self.thumbs))
+                    self.thumbs.pop(old_k, None)
+                    self.thumb_tokens.pop(old_k, None)
+            tracks.append(
+                Track(
+                    key,
+                    t.get("title") or "Senza titolo",
+                    t.get("originalTitle") or t.get("grandparentTitle") or "Artista sconosciuto",
+                    t.get("parentTitle") or album_title,
+                    t.get("librarySectionTitle") or lib_title,
+                    number(t.get("duration")),
+                )
+            )
+        return tracks[:SEARCH_LIMIT]
+
     async def _playlist_first_track_thumb(self, settings: Settings, pid: str, token: str) -> str:
         params = {"X-Plex-Container-Start": "0", "X-Plex-Container-Size": "1"}
         for tok in dict.fromkeys((token, settings.server_token)):
@@ -603,7 +794,8 @@ class Plex:
     async def artwork(self, settings: Settings, track_id: str) -> tuple[bytes, str] | None:
         self.ready(settings)
         is_playlist = track_id.startswith("pl_") and track_id[3:].isdigit()
-        if not track_id.isdigit() and not is_playlist:
+        is_album = track_id.startswith("al_") and track_id[3:].isdigit()
+        if not track_id.isdigit() and not is_playlist and not is_album:
             return None
         art_token = self.thumb_tokens.get(track_id) or settings.server_token
         thumb = self.thumbs.get(track_id, "")
@@ -622,6 +814,20 @@ class Plex:
                 track.get("thumb") or track.get("parentThumb") or track.get("grandparentThumb")
                 or track.get("art") or track.get("parentArt") or track.get("grandparentArt") or ""
             )
+            if thumb:
+                self.thumbs[track_id] = thumb
+        elif not thumb and is_album:
+            aid = track_id[3:]
+            try:
+                root = await self.request(f"{settings.server_url}/library/metadata/{aid}", settings.server_token)
+                al_node = root.find("Directory")
+                if al_node is not None:
+                    thumb = (
+                        al_node.get("thumb") or al_node.get("parentThumb") or al_node.get("grandparentThumb")
+                        or al_node.get("art") or al_node.get("parentArt") or ""
+                    )
+            except Exception:
+                thumb = ""
             if thumb:
                 self.thumbs[track_id] = thumb
         elif not thumb and is_playlist:

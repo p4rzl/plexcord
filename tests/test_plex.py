@@ -322,3 +322,42 @@ class PlexTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(timeline_headers[0]["X-Plex-Device-Name"], "Discord (Blackdevilwe)")
         finally:
             await runner.cleanup()
+
+    async def test_search_albums_and_album_tracks_sequence(self):
+        async def request(url, *args, **kwargs):
+            if url.endswith("/sections"):
+                return self.libraries
+            if url.endswith("/all"):
+                params = kwargs.get("params", {})
+                if params.get("type") == "9" and ("natale" in params.get("title", "").casefold() or "dito" in params.get("artist.title", "").casefold()):
+                    return ElementTree.fromstring(
+                        '<MediaContainer>'
+                        '<Directory ratingKey="500" title="Natale con Ditony" parentTitle="Ditonellapiaga" year="2026" leafCount="3" thumb="/library/metadata/500/thumb/1"/>'
+                        '</MediaContainer>'
+                    )
+                return ElementTree.fromstring('<MediaContainer/>')
+            if url.endswith("/library/metadata/500/children"):
+                # Intenzionalmente disordinati nell'XML per verificare l'ordinamento per disco e numero traccia.
+                return ElementTree.fromstring(
+                    '<MediaContainer librarySectionTitle="Music" parentTitle="Natale con Ditony">'
+                    '<Track ratingKey="503" title="Track 3" parentIndex="2" index="1" grandparentTitle="Ditonellapiaga" duration="150000"/>'
+                    '<Track ratingKey="502" title="Jingle Bells" parentIndex="1" index="2" grandparentTitle="Ditonellapiaga" duration="180000"/>'
+                    '<Track ratingKey="501" title="Scende la neve (Intro)" parentIndex="1" index="1" grandparentTitle="Ditonellapiaga" duration="108000"/>'
+                    '</MediaContainer>'
+                )
+            return ElementTree.fromstring('<MediaContainer/>')
+
+        self.plex.request = AsyncMock(side_effect=request)
+        albums = await self.plex.search_albums(self.settings, "Dito", "1")
+        self.assertEqual(len(albums), 1)
+        self.assertEqual(albums[0].id, "500")
+        self.assertEqual(albums[0].title, "Natale con Ditony")
+        self.assertEqual(albums[0].artist, "Ditonellapiaga")
+        self.assertEqual(albums[0].year, 2026)
+        self.assertEqual(albums[0].track_count, 3)
+        self.assertEqual(self.plex.thumbs.get("al_500"), "/library/metadata/500/thumb/1")
+
+        tracks = await self.plex.album_tracks(self.settings, "500")
+        self.assertEqual([t.id for t in tracks], ["501", "502", "503"])
+        self.assertEqual([t.title for t in tracks], ["Scende la neve (Intro)", "Jingle Bells", "Track 3"])
+
