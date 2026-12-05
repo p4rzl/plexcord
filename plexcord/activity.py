@@ -1621,8 +1621,8 @@ function updateDiscordActivityPresence(force = false) {
   const durSec = Math.floor((cur.duration || 0) / 1000);
   const elSec = Math.max(0, Math.min(durSec || Math.floor(state.elapsed || 0), Math.floor(state.elapsed || 0)));
   const computedStartSec = nowSec - elSec;
-  const largeImg = state.cover_asset || state.cover_url || "";
-  const smallImg = state.logo_asset || state.logo_url || "";
+  const largeImg = state.cover_url || "";
+  const smallImg = state.logo_url || "";
   const assetsKey = largeImg + "|" + smallImg;
   const trackChanged = cur.id !== lastPresenceTrackId;
   const pauseChanged = Boolean(state.paused) !== lastPresencePaused;
@@ -1672,7 +1672,8 @@ function updateDiscordActivityPresence(force = false) {
   if (assets.large_image || assets.small_image) {
     actObj.assets = assets;
   }
-  rpcCall("SET_ACTIVITY", {activity: actObj}).catch(() => {
+  rpcCall("SET_ACTIVITY", {activity: actObj}).catch((err) => {
+    console.warn("[Plexcord RPC] SET_ACTIVITY failed:", err);
     const noAssets = {...actObj};
     delete noAssets.assets;
     rpcCall("SET_ACTIVITY", {activity: noAssets}).catch(() => {
